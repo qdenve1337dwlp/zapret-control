@@ -1102,6 +1102,8 @@ namespace ZapretPanel
                     };
                     using (var p = Process.Start(psi))
                     {
+                        p.ErrorDataReceived += (s2, e2) => { };
+                        p.BeginErrorReadLine();
                         var sb = new System.Text.StringBuilder();
                         string line;
                         while ((line = p.StandardOutput.ReadLine()) != null)
@@ -1116,7 +1118,7 @@ namespace ZapretPanel
                                 _autoMiniTxt.Text = t.Length > 42 ? t.Substring(0, 42) + "..." : t;
                             });
                         }
-                        p.WaitForExit(15000);
+                        p.WaitForExit(30000);
                     }
                 }
                 catch (Exception ex)

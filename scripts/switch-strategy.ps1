@@ -83,13 +83,7 @@ function Test-YouTubeUI {
             return [PSCustomObject]@{ Ok = $false; Time = $totalTime; Detail = "JS $($m2.Code)/$([int]($m2.Size/1024))KB" }
         }
 
-        $m3 = Invoke-CurlMeta -Url 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg' -MaxTime 5
-        $totalTime += $m3.Time
-        if ($m3.Code -ne '200' -or $m3.Size -lt 20000) {
-            return [PSCustomObject]@{ Ok = $false; Time = $totalTime; Detail = "Img $($m3.Code)" }
-        }
-
-        return [PSCustomObject]@{ Ok = $true; Time = $totalTime; Detail = "$([int](($m1.Size+$m2.Size+$m3.Size)/1024))KB" }
+        return [PSCustomObject]@{ Ok = $true; Time = $totalTime; Detail = "$([int](($m1.Size+$m2.Size)/1024))KB" }
     } finally {
         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     }
@@ -153,7 +147,7 @@ function Test-YouTubeRealVideo {
         }
 
         $kb = [int]($totalBytes / 1024)
-        return [PSCustomObject]@{ Ok = ($totalBytes -ge 100000); Time = $sw.Elapsed.TotalSeconds; Detail = "${kb}KB" }
+        return [PSCustomObject]@{ Ok = ($totalBytes -ge 100000); Time = $sw.Elapsed.TotalSeconds; Bytes = $totalBytes; Detail = "${kb}KB" }
     } finally {
         Start-Sleep -Milliseconds 300
         Remove-Item -LiteralPath $udir -Recurse -Force -ErrorAction SilentlyContinue
@@ -207,13 +201,15 @@ function Invoke-AutoPick {
         $st = (Get-Service zapret -ErrorAction SilentlyContinue).Status
         if ($st -ne 'Running') {
             Write-Host "   [FAIL] Служба не запустилась" -ForegroundColor Red
-            $results += [PSCustomObject]@{ File = $f.Name; Score = -1; VideoOk = 0; CoreOk = 0; FastTime = 999.0 }
+            $results += [PSCustomObject]@{ File = $f.Name; Score = -1; VideoOk = 0; VideoKB = 0; CoreOk = 0; FastTime = 999.0 }
             continue
         }
+        Start-Sleep -Milliseconds 800
 
         $score = 0
         $coreOk = 0
         $videoOk = 0
+        $videoKB = 0
         $fastTime = 0.0
         $parts = @()
 
@@ -240,6 +236,7 @@ function Invoke-AutoPick {
         # 3. Реальный видеопоток YouTube в браузере (только если интерфейс YouTube загрузился)
         if ($ytUi.Ok) {
             $vid = Test-YouTubeRealVideo
+            $videoKB = [int]($vid.Bytes / 1024)
             if ($vid.Ok) {
                 $score++; $videoOk = 1
                 $parts += "YT-Video:OK($($vid.Detail))"
@@ -262,13 +259,14 @@ function Invoke-AutoPick {
 
         $color = if ($score -eq $totalChecks) { 'Green' } elseif ($videoOk -eq 1) { 'Yellow' } else { 'Red' }
         Write-Host ("   Итог: {0}/{1} (UI+ST: {2:N2}s) | {3}" -f $score, $totalChecks, $fastTime, ($parts -join ' | ')) -ForegroundColor $color
-        $results += [PSCustomObject]@{ File = $f.Name; Score = $score; VideoOk = $videoOk; CoreOk = $coreOk; FastTime = $fastTime }
+        $results += [PSCustomObject]@{ File = $f.Name; Score = $score; VideoOk = $videoOk; VideoKB = $videoKB; CoreOk = $coreOk; FastTime = $fastTime }
     }
 
     $best = $results | Sort-Object `
         -Property @{Expression='VideoOk';Descending=$true}, `
-                  @{Expression='CoreOk';Descending=$true}, `
                   @{Expression='Score';Descending=$true}, `
+                  @{Expression='CoreOk';Descending=$true}, `
+                  @{Expression={ [int]($_.VideoKB / 256) };Descending=$true}, `
                   @{Expression='FastTime';Descending=$false} | Select-Object -First 1
 
     Write-Host ""
