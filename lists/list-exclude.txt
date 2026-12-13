@@ -134,3 +134,6 @@ epicgames-download1.akamaized.net
 unrealengine.com
 easy.ac
 eac-cdn.com
+pinterest.com
+pinterest.ru
+pinimg.com
