@@ -1201,12 +1201,42 @@ namespace ZapretPanel
 
         private async Task ToggleZapret()
         {
-            bool zOn = GetSvcStatus("zapret") == "Running";
-            SetBusy(true, zOn ? "Stopping zapret..." : "Starting zapret...");
+            string curStat = GetSvcStatus("zapret");
+            bool zOn = curStat == "Running";
+            string strat = _cbStrategy.SelectedItem as string;
+            if (string.IsNullOrEmpty(strat)) strat = "general";
+            string batFile = strat.EndsWith(".bat", StringComparison.OrdinalIgnoreCase) ? strat : (strat + ".bat");
+            SetBusy(true, zOn ? "Stopping zapret..." : (curStat == "NotInstalled" ? "Installing & starting zapret..." : "Starting zapret..."));
             await Task.Run(() =>
             {
-                if (zOn) { RunHidden("sc.exe", "stop zapret"); RunHidden("taskkill.exe", "/F /IM winws2.exe"); RunHidden("sc.exe", "stop WinDivert"); }
-                else RunHidden("sc.exe", "start zapret");
+                if (zOn)
+                {
+                    RunHidden("sc.exe", "stop zapret");
+                    RunHidden("taskkill.exe", "/F /IM winws2.exe");
+                    RunHidden("taskkill.exe", "/F /IM winws.exe");
+                    RunHidden("sc.exe", "stop WinDivert");
+                    RunHidden("sc.exe", "stop WinDivert14");
+                }
+                else
+                {
+                    bool started = false;
+                    if (curStat != "NotInstalled")
+                    {
+                        RunHidden("sc.exe", "start zapret");
+                        for (int i = 0; i < 6; i++)
+                        {
+                            if (GetSvcStatus("zapret") == "Running") { started = true; break; }
+                            System.Threading.Thread.Sleep(400);
+                        }
+                    }
+                    if (!started)
+                    {
+                        string inst = Path.Combine(_rootDir, "scripts", "install.ps1");
+                        if (!File.Exists(inst)) inst = Path.Combine(_rootDir, "install.ps1");
+                        if (File.Exists(inst))
+                            RunHidden("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + inst + "\" -Strategy \"" + batFile + "\"");
+                    }
+                }
             });
             SetBusy(false, "Ready");
             RefreshStatusAsync();

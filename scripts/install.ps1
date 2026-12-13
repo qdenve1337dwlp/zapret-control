@@ -16,16 +16,23 @@ if ($srcRoot -ne 'C:\zapret' -and ($srcRoot -match '[^\x00-\x7F]' -or $srcRoot -
 }
 
 Write-Host "[1/3] Останавливаю старые службы/процессы (zapret, GoodbyeDPI)..." -ForegroundColor Cyan
-foreach ($svc in 'zapret','GoodbyeDPI','discordfix_zapret','zapret2') {
+foreach ($svc in 'zapret','GoodbyeDPI','discordfix_zapret','zapret2','WinDivert','WinDivert14') {
     sc.exe stop $svc >$null 2>&1
 }
 Get-Process winws2,winws,goodbyedpi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 
-$wd = Get-Service WinDivert -ErrorAction SilentlyContinue
-if ($wd -and $wd.Status -eq 'Running') {
-    sc.exe stop WinDivert >$null 2>&1
-    Start-Sleep -Seconds 2
+foreach ($drv in 'WinDivert','WinDivert14') {
+    $wd = Get-Service $drv -ErrorAction SilentlyContinue
+    if ($wd -and $wd.Status -ne 'Stopped') {
+        sc.exe stop $drv >$null 2>&1
+        Start-Sleep -Seconds 2
+    }
+}
+foreach ($oldSvc in 'GoodbyeDPI','discordfix_zapret','zapret2') {
+    if (Get-Service $oldSvc -ErrorAction SilentlyContinue) {
+        sc.exe delete $oldSvc >$null 2>&1
+    }
 }
 
 if ($srcRoot -ne $root) {
@@ -76,8 +83,15 @@ netsh interface tcp set global timestamps=enabled >$null 2>&1
 
 if (Get-Service zapret -ErrorAction SilentlyContinue) {
     $cimSvc = Get-CimInstance Win32_Service -Filter "Name='zapret'" -ErrorAction SilentlyContinue
+    $changed = $false
     if ($cimSvc) {
-        Invoke-CimMethod -InputObject $cimSvc -MethodName Change -Arguments @{ PathName = $binPathValue; StartMode = 'Automatic' } | Out-Null
+        $res = Invoke-CimMethod -InputObject $cimSvc -MethodName Change -Arguments @{ PathName = $binPathValue; StartMode = 'Automatic' } -ErrorAction SilentlyContinue
+        if ($res -and $res.ReturnValue -eq 0) { $changed = $true }
+    }
+    if (-not $changed) {
+        sc.exe delete zapret >$null 2>&1
+        Start-Sleep -Seconds 1
+        New-Service -Name 'zapret' -DisplayName 'zapret' -Description 'Zapret DPI bypass software' -StartupType Automatic -BinaryPathName $binPathValue | Out-Null
     }
 } else {
     New-Service -Name 'zapret' -DisplayName 'zapret' -Description 'Zapret DPI bypass software' -StartupType Automatic -BinaryPathName $binPathValue | Out-Null
