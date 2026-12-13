@@ -68,8 +68,3 @@ giphy.com
 media.giphy.com
 live-video.net
 googlevideo.com
-epicgames.com
-epicgames.dev
-unrealengine.com
-easy.ac
-eac-cdn.com
