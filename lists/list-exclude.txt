@@ -128,6 +128,9 @@ tochka.com
 vtb.ru
 epicgames.com
 epicgames.dev
+epicgamescdn.com
+fastly-edge.com
+epicgames-download1.akamaized.net
 unrealengine.com
 easy.ac
 eac-cdn.com
