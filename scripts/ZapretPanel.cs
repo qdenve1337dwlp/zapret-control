@@ -47,10 +47,10 @@ namespace ZapretPanel
         private static readonly Color C_AMBER = Color.FromRgb(0xF5, 0x9E, 0x0B);
         private static readonly Color C_AMBER_BG = Color.FromRgb(0x29, 0x20, 0x12);
 
-        private Border _zapretPill, _warpPill, _v6Pill, _glowRect, _autoOverlay, _autoMiniBar;
-        private Ellipse _zapretDot, _warpDot, _v6Dot;
-        private TextBlock _zapretStatusTxt, _warpStatusTxt, _v6StatusTxt, _dnsStatusTxt, _footerTxt, _autoTitleTxt, _autoLogTxt, _autoMiniTxt;
-        private Button _btnZapretToggle, _btnWarpToggle, _btnV6Disable, _btnApplyStrat, _btnAutoPick, _btnDnsApply, _btnDnsAuto, _btnLists, _btnFolder, _btnRefresh, _btnSnow, _btnAutoMin, _btnAutoShow;
+        private Border _zapretPill, _warpPill, _v6Pill, _tgPill, _glowRect, _autoOverlay, _autoMiniBar;
+        private Ellipse _zapretDot, _warpDot, _v6Dot, _tgDot;
+        private TextBlock _zapretStatusTxt, _warpStatusTxt, _v6StatusTxt, _tgStatusTxt, _dnsStatusTxt, _footerTxt, _autoTitleTxt, _autoLogTxt, _autoMiniTxt;
+        private Button _btnZapretToggle, _btnWarpToggle, _btnV6Disable, _btnTgToggle, _btnTgAdd, _btnApplyStrat, _btnAutoPick, _btnDnsApply, _btnDnsAuto, _btnLists, _btnFolder, _btnRefresh, _btnSnow, _btnAutoMin, _btnAutoShow;
         private StackPanel _mainContent;
         private ComboBox _cbStrategy, _cbDns;
         private FontFamily _uiFont, _monoFont;
@@ -354,6 +354,30 @@ namespace ZapretPanel
             svcStack.Children.Add(MakeDivider());
             svcStack.Children.Add(MakeServiceRow("System IPv6", out _v6Pill, out _v6Dot, out _v6StatusTxt, out _btnV6Disable, async (s, e) => await DisableIpv6(), "Disable",
                 "Отключает нестабильный IPv6 на всех адаптерах Windows, чтобы сайты и Discord не зависали при подключении."));
+            svcStack.Children.Add(MakeDivider());
+            var tgRow = MakeServiceRow("Telegram WS Proxy", out _tgPill, out _tgDot, out _tgStatusTxt, out _btnTgToggle, async (s, e) => await ToggleTgProxy(), "Start",
+                "Локальный WebSocket-прокси (bin\\TgWsProxy.exe) для Telegram Desktop. Кнопка '+ TG' сразу добавляет прокси в Telegram.");
+            tgRow.Children.Remove(_btnTgToggle);
+            _btnTgToggle.Width = double.NaN;
+            _btnTgToggle.Padding = new Thickness(4, 0, 4, 0);
+            _btnTgToggle.FontSize = 12;
+            _btnTgAdd = MakeButton("+ TG", true, 0);
+            _btnTgAdd.Padding = new Thickness(4, 0, 4, 0);
+            _btnTgAdd.FontSize = 12;
+            _btnTgAdd.ToolTip = "Добавить прокси в Telegram Desktop (откроет tg://proxy?...)";
+            _btnTgAdd.Click += async (s, e) => await AddTgProxyToTelegram();
+
+            var tgBtns = new Grid { Width = 112, VerticalAlignment = VerticalAlignment.Center };
+            tgBtns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            tgBtns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
+            tgBtns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(_btnTgToggle, 0);
+            Grid.SetColumn(_btnTgAdd, 2);
+            tgBtns.Children.Add(_btnTgToggle);
+            tgBtns.Children.Add(_btnTgAdd);
+            Grid.SetColumn(tgBtns, 1);
+            tgRow.Children.Add(tgBtns);
+            svcStack.Children.Add(tgRow);
 
             cardSvc.Child = svcStack;
             root.Children.Add(cardSvc);
@@ -1013,6 +1037,8 @@ namespace ZapretPanel
             _btnZapretToggle.IsEnabled = !busy;
             _btnWarpToggle.IsEnabled = !busy;
             _btnV6Disable.IsEnabled = !busy;
+            _btnTgToggle.IsEnabled = !busy;
+            _btnTgAdd.IsEnabled = !busy;
             _btnApplyStrat.IsEnabled = !busy && !_isAutoPicking;
             _btnAutoPick.IsEnabled = !busy && !_isAutoPicking;
             _btnDnsApply.IsEnabled = !busy;
@@ -1125,7 +1151,9 @@ namespace ZapretPanel
                 }
                 catch { }
                 string dns = RunCapture("powershell.exe", "-NoProfile -Command \"(Get-DnsClientServerAddress -InterfaceAlias 'Ethernet' -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ', '\"");
-                return new { zStat, wSvc, wCli, v6Disabled = (v6Val == 0xFF || v6Val == 255), dns = dns.Trim(), active = GetActiveStrategyName() };
+                bool tgExists = File.Exists(Path.Combine(_rootDir, "bin", "TgWsProxy.exe"));
+                bool tgOn = Process.GetProcessesByName("TgWsProxy").Length > 0 || Process.GetProcessesByName("TgWsProxy_windows").Length > 0;
+                return new { zStat, wSvc, wCli, v6Disabled = (v6Val == 0xFF || v6Val == 255), dns = dns.Trim(), active = GetActiveStrategyName(), tgExists, tgOn };
             });
 
             bool zOn = info.zStat == "Running";
@@ -1141,6 +1169,21 @@ namespace ZapretPanel
             SetPill(_v6Pill, _v6Dot, _v6StatusTxt, info.v6Disabled ? "ok" : "warn", info.v6Disabled ? "Disabled (Optimal)" : "Enabled (Unstable)");
             _btnV6Disable.IsEnabled = !info.v6Disabled;
             _btnV6Disable.Content = info.v6Disabled ? "Disabled" : "Disable";
+
+            if (!info.tgExists)
+            {
+                SetPill(_tgPill, _tgDot, _tgStatusTxt, "err", "Not Found");
+                _btnTgToggle.Content = "Missing";
+                _btnTgToggle.IsEnabled = false;
+                _btnTgAdd.IsEnabled = false;
+            }
+            else
+            {
+                SetPill(_tgPill, _tgDot, _tgStatusTxt, info.tgOn ? "ok" : "warn", info.tgOn ? "Running (Active)" : "Stopped");
+                _btnTgToggle.Content = info.tgOn ? "Stop" : "Start";
+                _btnTgToggle.IsEnabled = true;
+                _btnTgAdd.IsEnabled = true;
+            }
 
             _dnsStatusTxt.Text = "DNS: " + (string.IsNullOrEmpty(info.dns) ? "DHCP / Auto" : info.dns);
         }
@@ -1204,6 +1247,72 @@ namespace ZapretPanel
                 RunHidden("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"Set-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters' -Name 'DisabledComponents' -Type DWord -Value 0xFF -Force; Get-NetAdapterBinding -ComponentID ms_tcpip6 | Disable-NetAdapterBinding -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue; Clear-DnsClientCache\"");
             });
             SetBusy(false, "IPv6 disabled");
+            RefreshStatusAsync();
+        }
+
+        private async Task ToggleTgProxy()
+        {
+            string exe = Path.Combine(_rootDir, "bin", "TgWsProxy.exe");
+            if (!File.Exists(exe)) { SetBusy(false, "bin\\TgWsProxy.exe not found"); RefreshStatusAsync(); return; }
+            bool tgOn = Process.GetProcessesByName("TgWsProxy").Length > 0;
+            SetBusy(true, tgOn ? "Stopping TG WS Proxy..." : "Starting TG WS Proxy...");
+            await Task.Run(() =>
+            {
+                if (tgOn)
+                {
+                    foreach (var p in Process.GetProcessesByName("TgWsProxy")) { try { p.Kill(); } catch { } }
+                }
+                else
+                {
+                    try { Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.Combine(_rootDir, "bin"), UseShellExecute = true }); } catch { }
+                    System.Threading.Thread.Sleep(1000);
+                }
+            });
+            SetBusy(false, "Ready");
+            RefreshStatusAsync();
+        }
+
+        private async Task AddTgProxyToTelegram()
+        {
+            string exe = Path.Combine(_rootDir, "bin", "TgWsProxy.exe");
+            string cfgPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TgWsProxy", "config.json");
+            SetBusy(true, "Opening proxy in Telegram...");
+            string url = await Task.Run(() =>
+            {
+                if (!File.Exists(cfgPath) && File.Exists(exe))
+                {
+                    if (Process.GetProcessesByName("TgWsProxy").Length == 0)
+                    {
+                        try { Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.Combine(_rootDir, "bin"), UseShellExecute = true }); } catch { }
+                    }
+                    for (int i = 0; i < 15 && !File.Exists(cfgPath); i++) System.Threading.Thread.Sleep(200);
+                }
+
+                string host = "127.0.0.1";
+                string port = "1443";
+                string secret = "";
+                if (File.Exists(cfgPath))
+                {
+                    try
+                    {
+                        string json = File.ReadAllText(cfgPath);
+                        var mh = System.Text.RegularExpressions.Regex.Match(json, "\"host\"\\s*:\\s*\"([^\"]+)\"");
+                        if (mh.Success) host = mh.Groups[1].Value;
+                        var mp = System.Text.RegularExpressions.Regex.Match(json, "\"port\"\\s*:\\s*(\\d+)");
+                        if (mp.Success) port = mp.Groups[1].Value;
+                        var ms = System.Text.RegularExpressions.Regex.Match(json, "\"secret\"\\s*:\\s*\"([^\"]+)\"");
+                        if (ms.Success) secret = ms.Groups[1].Value;
+                    }
+                    catch { }
+                }
+
+                if (!string.IsNullOrEmpty(secret))
+                    return "tg://proxy?server=" + host + "&port=" + port + "&secret=" + secret;
+                return "tg://socks?server=" + host + "&port=" + port;
+            });
+
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+            SetBusy(false, "Ready");
             RefreshStatusAsync();
         }
 
