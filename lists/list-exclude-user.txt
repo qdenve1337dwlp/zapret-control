@@ -1,0 +1,23 @@
+# Never leave this file empty
+domain.example.abc
+hcaptcha.com
+hcaptcha.net
+hcaptcha.io
+hcaptcha.org
+steampowered.com
+steamcommunity.com
+steamusercontent.com
+steam-chat.com
+steamgames.com
+steamcontent.com
+steamserver.net
+steam-api.com
+valve.net
+valvesoftware.com
+s.team
+csgo.com
+counter-strike.net
+dota2.com
+steamcdn-a.akamaihd.net
+google.com
+google.ru

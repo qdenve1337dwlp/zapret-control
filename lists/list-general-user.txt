@@ -1,0 +1,26 @@
+# Never leave this file empty
+instagram.com
+cdninstagram.com
+facebook.com
+fbcdn.net
+facebook.net
+fb.com
+whatsapp.com
+whatsapp.net
+threads.net
+epicgames.com
+epicgames.dev
+epicgamescdn.com
+unrealengine.com
+fastly-edge.com
+fab.com
+on.epicgames.com
+akamaized.net
+fatality.win
+spotify.com
+scdn.co
+spotifycdn.com
+antigravity.google
+telegram.org
+speedtest.net
+cdnst.net
