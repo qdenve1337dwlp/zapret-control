@@ -41,7 +41,11 @@ discord.status
 discord-activities.com
 discordactivities.com
 discordapp.com
+cdn.discordapp.com
 discordapp.net
+media.discordapp.net
+images-ext-1.discordapp.net
+images-ext-2.discordapp.net
 discordcdn.com
 discordmerch.com
 discordpartygames.com
@@ -56,5 +60,11 @@ betterttv.net
 7tv.io
 localizeapi.com
 klipy.com
+static.klipy.com
+tenor.com
+media.tenor.com
+c.tenor.com
+giphy.com
+media.giphy.com
 live-video.net
 googlevideo.com
