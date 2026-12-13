@@ -1152,7 +1152,7 @@ namespace ZapretPanel
                         if (k != null && k.GetValue("DisabledComponents") != null) v6Val = Convert.ToInt32(k.GetValue("DisabledComponents"));
                 }
                 catch { }
-                string dns = RunCapture("powershell.exe", "-NoProfile -Command \"(Get-DnsClientServerAddress -InterfaceAlias 'Ethernet' -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ', '\"");
+                string dns = RunCapture("powershell.exe", "-NoProfile -Command \"$a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notmatch 'Radmin|Loopback|CloudflareWARP|vEthernet|VMware|VirtualBox' } | Sort-Object { $_.Name -ne 'Ethernet' } | Select-Object -First 1; if ($a) { (Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ', ' }\"");
                 bool tgExists = File.Exists(Path.Combine(_rootDir, "bin", "TgWsProxy.exe"));
                 bool tgOn = Process.GetProcessesByName("TgWsProxy").Length > 0 || Process.GetProcessesByName("TgWsProxy_windows").Length > 0;
                 return new { zStat, wSvc, wCli, v6Disabled = (v6Val == 0xFF || v6Val == 255), dns = dns.Trim(), active = GetActiveStrategyName(), tgExists, tgOn };
@@ -1371,7 +1371,7 @@ namespace ZapretPanel
             SetBusy(true, "Updating DNS...");
             await Task.Run(() =>
             {
-                string ps = "$a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notmatch 'Radmin|Loopback' } | Sort-Object { $_.Name -ne 'Ethernet' } | Select-Object -First 1; if ($a) { $i = $a.ifIndex; " + cmd + "; Clear-DnsClientCache }";
+                string ps = "$a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notmatch 'Radmin|Loopback|CloudflareWARP|vEthernet|VMware|VirtualBox' } | Sort-Object { $_.Name -ne 'Ethernet' } | Select-Object -First 1; if ($a) { $i = $a.ifIndex; " + cmd + "; Clear-DnsClientCache }";
                 RunHidden("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"" + ps + "\"");
             });
             SetBusy(false, "DNS updated");
@@ -1403,7 +1403,7 @@ foreach ($c in $cands) {
     }
 }
 if (-not $best) { $best = [PSCustomObject]@{ Idx = 2; Name = 'Google DNS'; IPs = @('8.8.8.8','8.8.4.4'); Ms = 0; IsAi = $false } }
-$a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notmatch 'Radmin|Loopback' } | Sort-Object { $_.Name -ne 'Ethernet' } | Select-Object -First 1
+$a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notmatch 'Radmin|Loopback|CloudflareWARP|vEthernet|VMware|VirtualBox' } | Sort-Object { $_.Name -ne 'Ethernet' } | Select-Object -First 1
 if ($a) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $best.IPs; Clear-DnsClientCache }
 Write-Output ""$($best.Idx)|$($best.Name)|$($best.Ms)""
 ";
@@ -1504,7 +1504,7 @@ Write-Output ""$($best.Idx)|$($best.Name)|$($best.Ms)""
         }
 
         private async Task RunQuickCmd(string cmd) { await Task.Run(() => RunHidden("cmd.exe", "/c " + cmd)); RefreshStatusAsync(); }
-        private void RunHidden(string file, string args) { try { var p = Process.Start(new ProcessStartInfo(file, args) { CreateNoWindow = true, UseShellExecute = false }); if (p != null) p.WaitForExit(15000); } catch { } }
+        private void RunHidden(string file, string args, int timeoutMs = 45000) { try { var p = Process.Start(new ProcessStartInfo(file, args) { CreateNoWindow = true, UseShellExecute = false }); if (p != null) p.WaitForExit(timeoutMs); } catch { } }
         private string RunCapture(string file, string args) { try { var p = Process.Start(new ProcessStartInfo(file, args) { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true }); if (p == null) return ""; string o = p.StandardOutput.ReadToEnd(); p.WaitForExit(5000); return o; } catch { return ""; } }
     }
 }
