@@ -1,0 +1,104 @@
+﻿param(
+    [string]$Strategy = 'general.bat'
+)
+$ErrorActionPreference = 'Continue'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$srcRoot = if ((Split-Path -Leaf $here) -ieq 'scripts') { Split-Path -Parent $here } else { $here }
+
+if (-not (Test-Path (Join-Path $srcRoot 'bin\winws2.exe')) -and (Test-Path 'C:\zapret\bin\winws2.exe')) {
+    $srcRoot = 'C:\zapret'
+}
+
+if ($srcRoot -ne 'C:\zapret' -and ($srcRoot -match '[^\x00-\x7F]' -or $srcRoot -match '\s' -or $srcRoot -match '(?i)\\(Downloads|Temp|Desktop)\\')) {
+    $root = 'C:\zapret'
+} else {
+    $root = $srcRoot
+}
+
+Write-Host "[1/3] Останавливаю старые службы/процессы (zapret, GoodbyeDPI)..." -ForegroundColor Cyan
+foreach ($svc in 'zapret','GoodbyeDPI','discordfix_zapret','zapret2') {
+    sc.exe stop $svc >$null 2>&1
+}
+Get-Process winws2,winws,goodbyedpi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+
+$wd = Get-Service WinDivert -ErrorAction SilentlyContinue
+if ($wd -and $wd.Status -eq 'Running') {
+    sc.exe stop WinDivert >$null 2>&1
+    Start-Sleep -Seconds 2
+}
+
+if ($srcRoot -ne $root) {
+    Write-Host "[2/3] Копирую файлы в $root ..." -ForegroundColor Cyan
+    foreach ($dir in 'bin','lists','lua','utils','scripts','strategies') {
+        $dstDir = Join-Path $root $dir
+        if (-not (Test-Path $dstDir)) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }
+        $srcDir = Join-Path $srcRoot $dir
+        if (Test-Path $srcDir) { Copy-Item -Path "$srcDir\*" -Destination $dstDir -Recurse -Force }
+    }
+    foreach ($f in 'service.bat','ZapretPanel.exe','1-INSTALL-ZAPRET.bat','2-DISCORD-VOICE-FIX.bat','3-UNINSTALL.bat','4-SWITCH-STRATEGY.bat','5-AUTO-PICK-STRATEGY.bat','6-AI-DNS.bat','README.txt') {
+        $sf = Join-Path $srcRoot $f
+        if (Test-Path $sf) { Copy-Item -Path $sf -Destination (Join-Path $root $f) -Force }
+    }
+} else {
+    Write-Host "[2/3] Папка установки: $root" -ForegroundColor Cyan
+}
+
+$exePath = Join-Path $root 'bin\winws2.exe'
+$batPath = Join-Path $root "strategies\$Strategy"
+if (-not (Test-Path $batPath)) { $batPath = Join-Path $root $Strategy }
+if (-not (Test-Path $exePath) -or -not (Test-Path $batPath)) {
+    Write-Host "ОШИБКА: Не найдены bin\winws2.exe или $Strategy! Сначала распакуй архив целиком в папку." -ForegroundColor Red
+    exit 1
+}
+$stratName = [System.IO.Path]::GetFileNameWithoutExtension($Strategy)
+Write-Host "Выбранная стратегия: $stratName" -ForegroundColor Yellow
+
+$argsList = @('--chdir')
+$capture = 0
+foreach ($raw in Get-Content -LiteralPath $batPath -Encoding UTF8) {
+    $line = $raw.Trim()
+    if ($line -eq '' -or $line.StartsWith('::')) { continue }
+    if ($capture -eq 0 -and $line -match '(?i)^start\s+.*winws2\.exe"\s*(.*)$') { $line = $Matches[1]; $capture = 1 }
+    if ($capture -eq 1) {
+        if ($line.EndsWith('^')) { $line = $line.Substring(0, $line.Length - 1).Trim() } else { $capture = 2 }
+        $line = $line.Replace('%BIN%', '.\').Replace('%LISTS%', '..\lists\').Replace('%LUA%', '..\lua\')
+        $line = $line.Replace('%GameFilterTCP%', '12').Replace('%GameFilterUDP%', '12').Replace('%GameFilter%', '12')
+        $line = $line.Replace('%YoutubeWSOptions%', '').Replace('%YoutubeWSProfile%', '')
+        if ($line -ne '') { $argsList += $line }
+    }
+}
+$joined = (($argsList -join ' ') -replace '\s+', ' ') -replace '\s+--new$',''
+$binPathValue = '"{0}" {1}' -f $exePath, $joined
+
+Write-Host "[3/3] Настраиваю и запускаю службу Windows zapret..." -ForegroundColor Cyan
+netsh interface tcp set global timestamps=enabled >$null 2>&1
+
+if (Get-Service zapret -ErrorAction SilentlyContinue) {
+    $cimSvc = Get-CimInstance Win32_Service -Filter "Name='zapret'" -ErrorAction SilentlyContinue
+    if ($cimSvc) {
+        Invoke-CimMethod -InputObject $cimSvc -MethodName Change -Arguments @{ PathName = $binPathValue; StartMode = 'Automatic' } | Out-Null
+    }
+} else {
+    New-Service -Name 'zapret' -DisplayName 'zapret' -Description 'Zapret DPI bypass software' -StartupType Automatic -BinaryPathName $binPathValue | Out-Null
+}
+Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -Value $stratName -ErrorAction SilentlyContinue
+
+Start-Service zapret -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 3
+$st = (Get-Service zapret -ErrorAction SilentlyContinue).Status
+if ($st -eq 'Running') {
+    Write-Host "УСПЕШНО: Служба zapret запущена ($st), автозапуск с Windows включён!" -ForegroundColor Green
+} else {
+    Write-Host "ОШИБКА: Служба zapret не запустилась ($st). Диагностика:" -ForegroundColor Red
+    $diagErr = 'C:\Windows\Temp\winws2_diag.err'
+    $dp = Start-Process -FilePath $exePath -ArgumentList $joined -NoNewWindow -PassThru -RedirectStandardError $diagErr
+    Start-Sleep -Seconds 2
+    if (-not $dp.HasExited) { Stop-Process -Id $dp.Id -Force -ErrorAction SilentlyContinue }
+    $errTxt = (Get-Content $diagErr -ErrorAction SilentlyContinue | Out-String)
+    if ($errTxt -match 'referenced by other objects') {
+        Write-Host "ПРИЧИНА: Старый драйвер WinDivert застрял в памяти Windows. Перезагрузи ПК и запусти снова." -ForegroundColor Yellow
+    } else {
+        Write-Host $errTxt -ForegroundColor Red
+    }
+}
