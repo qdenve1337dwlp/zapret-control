@@ -3,9 +3,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Reflection;
 using System.ServiceProcess;
+using System.Text;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -47,11 +50,15 @@ namespace ZapretPanel
         private static readonly Color C_AMBER = Color.FromRgb(0xF5, 0x9E, 0x0B);
         private static readonly Color C_AMBER_BG = Color.FromRgb(0x29, 0x20, 0x12);
 
-        private Border _zapretPill, _warpPill, _v6Pill, _tgPill, _glowRect, _autoOverlay, _autoMiniBar;
+        private Border _zapretPill, _warpPill, _v6Pill, _tgPill, _glowRect, _autoOverlay, _autoMiniBar, _aiOverlay;
         private Ellipse _zapretDot, _warpDot, _v6Dot, _tgDot;
         private TextBlock _zapretStatusTxt, _warpStatusTxt, _v6StatusTxt, _tgStatusTxt, _dnsStatusTxt, _footerTxt, _autoTitleTxt, _autoLogTxt, _autoMiniTxt;
-        private Button _btnZapretToggle, _btnWarpToggle, _btnV6Disable, _btnTgToggle, _btnTgAdd, _btnApplyStrat, _btnAutoPick, _btnDnsApply, _btnDnsAuto, _btnLists, _btnFolder, _btnRefresh, _btnSnow, _btnAutoMin, _btnAutoShow;
-        private StackPanel _mainContent;
+        private Button _btnZapretToggle, _btnWarpToggle, _btnV6Disable, _btnTgToggle, _btnTgAdd, _btnApplyStrat, _btnAutoPick, _btnDnsApply, _btnDnsAuto, _btnLists, _btnFolder, _btnRefresh, _btnSnow, _btnAi, _btnAutoMin, _btnAutoShow, _btnAiSend;
+        private StackPanel _mainContent, _aiChatStack;
+        private ScrollViewer _aiScroll;
+        private TextBox _aiInput;
+        private bool _aiBusy = false;
+        private readonly List<Dictionary<string, string>> _aiHistory = new List<Dictionary<string, string>>();
         private ComboBox _cbStrategy, _cbDns;
         private FontFamily _uiFont, _monoFont;
         private TranslateTransform _winSlide;
@@ -326,7 +333,12 @@ namespace ZapretPanel
             header.Children.Add(titleStack);
 
             var winBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _btnAi = MakeIconBtn("AI", "AI Assistant (Claude)");
+            _btnAi.FontSize = 11;
+            _btnAi.Foreground = B(C_ACCENT);
+            _btnAi.Click += (s, e) => ToggleAiOverlay(true);
             _btnSnow = MakeIconBtn("❄", "Toggle Snow");
+            _btnSnow.Margin = new Thickness(8, 0, 0, 0);
             _btnSnow.Click += (s, e) => ToggleSnow();
             var btnMin = MakeIconBtn("—", "Minimize to Tray");
             btnMin.Margin = new Thickness(8, 0, 0, 0);
@@ -334,6 +346,7 @@ namespace ZapretPanel
             var btnClose = MakeIconBtn("✕", "Close to Tray");
             btnClose.Margin = new Thickness(8, 0, 0, 0);
             btnClose.Click += (s, e) => HideToTray();
+            winBtns.Children.Add(_btnAi);
             winBtns.Children.Add(_btnSnow);
             winBtns.Children.Add(btnMin);
             winBtns.Children.Add(btnClose);
@@ -608,6 +621,152 @@ namespace ZapretPanel
 
             _autoOverlay.Child = ovGrid;
             shellGrid.Children.Add(_autoOverlay);
+
+            // Full-window blurred AI Assistant overlay
+            _aiOverlay = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                Background = B(Color.FromArgb(0xD8, 0x09, 0x0B, 0x10)),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(20)
+            };
+            TextOptions.SetTextFormattingMode(_aiOverlay, TextFormattingMode.Ideal);
+            TextOptions.SetTextRenderingMode(_aiOverlay, TextRenderingMode.ClearType);
+            RenderOptions.SetBitmapScalingMode(_aiOverlay, BitmapScalingMode.HighQuality);
+            var aiGrid = new Grid();
+            aiGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            aiGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            aiGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            aiGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var aiHead = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            aiHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            aiHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var aiLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var claudeCanvas = new Canvas { Width = 20, Height = 20 };
+            var claudeColor = B(Color.FromRgb(0xD9, 0x77, 0x57));
+            for (int r = 0; r < 6; r++)
+            {
+                double ang = r * Math.PI / 6.0;
+                double dx = Math.Cos(ang) * 7.2;
+                double dy = Math.Sin(ang) * 7.2;
+                claudeCanvas.Children.Add(new Line
+                {
+                    X1 = 10 - dx, Y1 = 10 - dy,
+                    X2 = 10 + dx, Y2 = 10 + dy,
+                    Stroke = claudeColor,
+                    StrokeThickness = 2.1,
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round
+                });
+            }
+            var claudeBadge = new Border
+            {
+                Width = 30,
+                Height = 30,
+                CornerRadius = new CornerRadius(8),
+                Background = B(Color.FromRgb(0x23, 0x1A, 0x17)),
+                BorderBrush = B(Color.FromRgb(0x5A, 0x34, 0x28)),
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 10, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new Viewbox { Width = 20, Height = 20, Child = claudeCanvas }
+            };
+            var aiTitleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            aiTitleStack.Children.Add(new TextBlock { Text = "AI ASSISTANT", FontSize = 16, FontWeight = FontWeights.Bold, Foreground = B(C_TEXT) });
+            aiTitleStack.Children.Add(new TextBlock { Text = "Claude AI • System Diagnostics", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = B(C_ACCENT), Margin = new Thickness(0, 1, 0, 0) });
+            aiLeft.Children.Add(claudeBadge);
+            aiLeft.Children.Add(aiTitleStack);
+            Grid.SetColumn(aiLeft, 0);
+            aiHead.Children.Add(aiLeft);
+
+            var aiHeadBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var btnAiClear = MakeButton("Clear", false, 54);
+            btnAiClear.Height = 28; btnAiClear.FontSize = 11; btnAiClear.Padding = new Thickness(6, 0, 6, 0);
+            btnAiClear.Click += (s, e) => { _aiHistory.Clear(); _aiChatStack.Children.Clear(); AddAiBubble("Чат очищен. Спроси что угодно по Zapret, WARP, DNS, YouTube, Discord или играм!", false); };
+            var btnAiClose = MakeButton("Close", false, 58);
+            btnAiClose.Height = 28; btnAiClose.FontSize = 11; btnAiClose.Padding = new Thickness(6, 0, 6, 0); btnAiClose.Margin = new Thickness(6, 0, 0, 0);
+            btnAiClose.Click += (s, e) => ToggleAiOverlay(false);
+            aiHeadBtns.Children.Add(btnAiClear);
+            aiHeadBtns.Children.Add(btnAiClose);
+            Grid.SetColumn(aiHeadBtns, 1);
+            aiHead.Children.Add(aiHeadBtns);
+            Grid.SetRow(aiHead, 0);
+            aiGrid.Children.Add(aiHead);
+
+            var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+            Action<string, string> addChip = (label, prompt) =>
+            {
+                var ch = MakeButton(label, false, 0);
+                ch.Height = 28; ch.FontSize = 11; ch.Padding = new Thickness(10, 0, 10, 0); ch.Margin = new Thickness(0, 0, 6, 4);
+                ch.Click += async (s, e) => await SendAiMessage(prompt);
+                chips.Children.Add(ch);
+            };
+            addChip("Диагностика", "Оцени мои текущие статусы Zapret, стратегии, WARP, IPv6, TG Proxy и DNS и подскажи, всё ли настроено оптимально.");
+            addChip("YouTube", "Что делать, если YouTube или видео на нём грузит медленно?");
+            addChip("Discord", "Что делать, если в Discord не работает голос, стрим или медленно грузят стикеры?");
+            addChip("Игры / Ping", "Как снизить пинг или исправить проблемы с загрузкой в играх/лаунчерах?");
+            Grid.SetRow(chips, 1);
+            aiGrid.Children.Add(chips);
+
+            var chatCard = new Border
+            {
+                Background = B(Color.FromRgb(0x11, 0x14, 0x1C)),
+                BorderBrush = B(C_BORDER),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(10),
+                Margin = new Thickness(0, 0, 0, 10),
+                Height = 400,
+                MaxHeight = 400
+            };
+            _aiScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            _aiChatStack = new StackPanel();
+            _aiScroll.Content = _aiChatStack;
+            chatCard.Child = _aiScroll;
+            Grid.SetRow(chatCard, 2);
+            aiGrid.Children.Add(chatCard);
+            AddAiBubble("Привет! Я встроенный AI-помощник (Claude). Вижу состояние системы, сети и Zapret — задай вопрос или нажми кнопку выше.", false);
+
+            var aiInRow = new Grid();
+            aiInRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            aiInRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            aiInRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var inputBd = new Border
+            {
+                Background = B(C_ELEV),
+                BorderBrush = B(C_BORDER),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 6)
+            };
+            _aiInput = new TextBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = B(C_TEXT),
+                CaretBrush = B(C_ACCENT),
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                FontFamily = _uiFont,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            _aiInput.KeyDown += async (s, e) => { if (e.Key == Key.Enter) { e.Handled = true; await SendAiFromBox(); } };
+            inputBd.Child = _aiInput;
+            Grid.SetColumn(inputBd, 0);
+            aiInRow.Children.Add(inputBd);
+
+            _btnAiSend = MakeButton("Send", true, 76);
+            _btnAiSend.Height = 36;
+            _btnAiSend.Click += async (s, e) => await SendAiFromBox();
+            Grid.SetColumn(_btnAiSend, 2);
+            aiInRow.Children.Add(_btnAiSend);
+            Grid.SetRow(aiInRow, 3);
+            aiGrid.Children.Add(aiInRow);
+
+            _aiOverlay.Child = aiGrid;
+            shellGrid.Children.Add(_aiOverlay);
 
             outer.Child = shellGrid;
             _win.Content = outer;
@@ -1044,6 +1203,288 @@ namespace ZapretPanel
             _btnDnsApply.IsEnabled = !busy;
             _btnDnsAuto.IsEnabled = !busy;
             _footerTxt.Text = msg;
+        }
+
+        private void ToggleAiOverlay(bool show)
+        {
+            if (show)
+            {
+                _mainContent.Effect = new BlurEffect { Radius = 14 };
+                _aiOverlay.Opacity = 0;
+                _aiOverlay.Visibility = Visibility.Visible;
+                _aiOverlay.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+                _aiInput.Focus();
+            }
+            else
+            {
+                _aiOverlay.Visibility = Visibility.Collapsed;
+                _mainContent.Effect = _isAutoPicking && !_autoMinimized ? new BlurEffect { Radius = 14 } : null;
+            }
+        }
+
+        private Border AddAiBubble(string text, bool isUser)
+        {
+            var slide = new TranslateTransform(0, 10);
+            var bd = new Border
+            {
+                Background = B(isUser ? Color.FromRgb(0x1D, 0x4E, 0xD8) : C_ELEV),
+                BorderBrush = B(isUser ? C_ACCENT : C_BORDER),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10, 7, 10, 7),
+                Margin = new Thickness(isUser ? 50 : 0, 0, isUser ? 0 : 50, 8),
+                HorizontalAlignment = isUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+                Opacity = 0,
+                RenderTransform = slide
+            };
+            bd.Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                FontFamily = _uiFont,
+                Foreground = B(C_TEXT),
+                TextWrapping = TextWrapping.Wrap
+            };
+            _aiChatStack.Children.Add(bd);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            bd.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+            slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
+            _aiScroll.ScrollToEnd();
+            return bd;
+        }
+
+        private Border ShowThinkingBubble(out DispatcherTimer timer)
+        {
+            var slide = new TranslateTransform(0, 8);
+            var dot = new Ellipse { Width = 7, Height = 7, Fill = B(C_ACCENT), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
+            dot.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(550)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
+            var txt = new TextBlock { Text = "Думает.", FontSize = 12, FontWeight = FontWeights.SemiBold, FontFamily = _uiFont, Foreground = B(C_MUTED), VerticalAlignment = VerticalAlignment.Center };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(dot);
+            sp.Children.Add(txt);
+            var bd = new Border
+            {
+                Background = B(C_ELEV),
+                BorderBrush = B(C_BORDER),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(11, 7, 12, 7),
+                Margin = new Thickness(0, 0, 50, 8),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Opacity = 0,
+                RenderTransform = slide,
+                Child = sp
+            };
+            _aiChatStack.Children.Add(bd);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            bd.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
+            slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+            _aiScroll.ScrollToEnd();
+
+            int step = 0;
+            timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+            timer.Tick += (s, e) => { step = (step + 1) % 3; txt.Text = "Думает" + new string('.', step + 1); };
+            timer.Start();
+            return bd;
+        }
+
+        private async Task SendAiFromBox()
+        {
+            string q = (_aiInput.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(q)) return;
+            _aiInput.Text = "";
+            await SendAiMessage(q);
+        }
+
+        private async Task SendAiMessage(string prompt)
+        {
+            if (_aiBusy || string.IsNullOrWhiteSpace(prompt)) return;
+            _aiBusy = true;
+            _btnAiSend.IsEnabled = false;
+            _btnAiSend.Content = "...";
+            AddAiBubble(prompt, true);
+            DispatcherTimer thinkTimer;
+            var thinkBd = ShowThinkingBubble(out thinkTimer);
+
+            string zTxt = _zapretStatusTxt.Text;
+            string stratTxt = (_cbStrategy.SelectedItem ?? "general").ToString();
+            string wTxt = _warpStatusTxt.Text;
+            string v6Txt = _v6StatusTxt.Text;
+            string tgTxt = _tgStatusTxt.Text;
+            string dnsTxt = _dnsStatusTxt.Text;
+
+            string pcDiag = await Task.Run(() => CollectPcDiagnostics());
+
+            string sys = string.Format(
+                "Ты встроенный помощник программы Zapret Control (Windows DPI bypass). Отвечай кратко, по делу и на русском языке, без markdown-звёздочек.\n" +
+                "Возможности программы: Zapret DPI Bypass (general, ALT1-ALT4, Auto-Pick), Cloudflare WARP (TunnelOnly для Discord/Spotify), System IPv6 (должен быть Disabled), Telegram WS Proxy (+ TG), AI DNS Relay, списки lists\\list-general.txt и lists\\list-exclude.txt.\n" +
+                "Состояние программы:\n" +
+                "- Zapret: {0}\n- Стратегия: {1}\n- WARP: {2}\n- IPv6: {3}\n- TG WS Proxy: {4}\n- {5}\n" +
+                "Индивидуальная диагностика этого ПК:\n{6}",
+                zTxt, stratTxt, wTxt, v6Txt, tgTxt, dnsTxt, pcDiag);
+
+            var msgs = new List<Dictionary<string, string>>();
+            msgs.Add(new Dictionary<string, string> { { "role", "system" }, { "content", sys } });
+            int start = Math.Max(0, _aiHistory.Count - 8);
+            for (int i = start; i < _aiHistory.Count; i++) msgs.Add(_aiHistory[i]);
+            msgs.Add(new Dictionary<string, string> { { "role", "user" }, { "content", prompt } });
+
+            string reply = await Task.Run(() =>
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+                    var ser = new JavaScriptSerializer();
+                    var payload = new Dictionary<string, object> { { "model", "openai-fast" }, { "messages", msgs } };
+                    byte[] data = Encoding.UTF8.GetBytes(ser.Serialize(payload));
+
+                    var req = (HttpWebRequest)WebRequest.Create("https://text.pollinations.ai/openai");
+                    req.Method = "POST";
+                    req.ContentType = "application/json";
+                    req.Timeout = 20000;
+                    req.ReadWriteTimeout = 20000;
+                    req.ContentLength = data.Length;
+                    using (var st = req.GetRequestStream()) st.Write(data, 0, data.Length);
+
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        var root = ser.Deserialize<Dictionary<string, object>>(sr.ReadToEnd());
+                        var choices = root["choices"] as System.Collections.ArrayList;
+                        var first = choices[0] as Dictionary<string, object>;
+                        var msg = first["message"] as Dictionary<string, object>;
+                        return ((msg["content"] as string) ?? "").Replace("**", "").Trim();
+                    }
+                }
+                catch
+                {
+                    return null;
+                }
+            });
+
+            thinkTimer.Stop();
+            _aiChatStack.Children.Remove(thinkBd);
+
+            if (string.IsNullOrEmpty(reply))
+                reply = BuildLocalAiFallback(prompt, pcDiag);
+
+            _aiHistory.Add(new Dictionary<string, string> { { "role", "user" }, { "content", prompt } });
+            _aiHistory.Add(new Dictionary<string, string> { { "role", "assistant" }, { "content", reply } });
+            AddAiBubble(string.IsNullOrEmpty(reply) ? "Пустой ответ от сервера." : reply, false);
+
+            _aiBusy = false;
+            _btnAiSend.IsEnabled = true;
+            _btnAiSend.Content = "Send";
+        }
+
+        private string CollectPcDiagnostics()
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    string prod = k != null ? (k.GetValue("ProductName") as string ?? "Windows") : "Windows";
+                    string ver = k != null ? (k.GetValue("DisplayVersion") as string ?? "") : "";
+                    sb.AppendLine("- ОС: " + prod + " " + ver);
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings"))
+                {
+                    int pe = k != null && k.GetValue("ProxyEnable") != null ? Convert.ToInt32(k.GetValue("ProxyEnable")) : 0;
+                    string ps = k != null ? (k.GetValue("ProxyServer") as string ?? "") : "";
+                    sb.AppendLine("- Системный прокси Windows: " + (pe == 1 ? ("ВКЛ (" + ps + ")") : "выключен"));
+                }
+            }
+            catch { }
+
+            try
+            {
+                string ad = RunCapture("powershell.exe", "-NoProfile -Command \"$a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notmatch 'Radmin|Loopback|CloudflareWARP|vEthernet|VMware|VirtualBox' } | Sort-Object { $_.Name -ne 'Ethernet' } | Select-Object -First 1; if ($a) { Write-Output ($a.Name + ' (' + $a.LinkSpeed + ')') }\"").Trim();
+                if (!string.IsNullOrEmpty(ad)) sb.AppendLine("- Активный адаптер: " + ad);
+            }
+            catch { }
+
+            try
+            {
+                string hostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"drivers\etc\hosts");
+                if (File.Exists(hostsPath))
+                {
+                    var lines = File.ReadAllLines(hostsPath).Where(l => !string.IsNullOrWhiteSpace(l) && !l.TrimStart().StartsWith("#")).ToList();
+                    bool slowGh = lines.Any(l => l.Contains("146.75.22.132"));
+                    sb.AppendLine("- Записей в hosts: " + lines.Count + (slowGh ? " (ВНИМАНИЕ: есть медленный 146.75.22.132 для GitHub!)" : ""));
+                }
+            }
+            catch { }
+
+            try
+            {
+                var found = new List<string>();
+                foreach (var pn in new[] { "winws2", "winws", "goodbyedpi", "xray", "sing-box", "v2rayN", "nekoray", "TgWsProxy" })
+                    if (Process.GetProcessesByName(pn).Length > 0) found.Add(pn);
+                sb.AppendLine("- Активные процессы: " + (found.Count > 0 ? string.Join(", ", found) : "нет"));
+                sb.AppendLine("- Драйвер WinDivert: " + GetSvcStatus("WinDivert") + ", WinDivert14: " + GetSvcStatus("WinDivert14"));
+            }
+            catch { }
+
+            return sb.ToString().Trim();
+        }
+
+        private string BuildLocalAiFallback(string prompt, string pcDiag)
+        {
+            string p = (prompt ?? "").ToLowerInvariant();
+            string z = _zapretStatusTxt.Text;
+            string s = (_cbStrategy.SelectedItem ?? "general").ToString();
+            string w = _warpStatusTxt.Text;
+            string v6 = _v6StatusTxt.Text;
+            string tg = _tgStatusTxt.Text;
+            string dns = _dnsStatusTxt.Text;
+            var sb = new StringBuilder();
+
+            if (p.Contains("не запуск") || p.Contains("ошиб") || p.Contains("драйвер") || p.Contains("старт"))
+            {
+                sb.AppendLine("Если Zapret не запускается:");
+                sb.AppendLine("1. Запусти ZapretPanel.exe от имени администратора.");
+                sb.AppendLine("2. Нажми Stop, затем Start (или выбери стратегию и нажми Apply) — панель сама очистит старые WinDivert/WinDivert14/GoodbyeDPI.");
+                sb.AppendLine("3. Если в памяти застрял старый драйвер WinDivert от другой сборки — перезагрузи ПК и нажми Start снова.");
+            }
+            else if (p.Contains("ютуб") || p.Contains("youtube") || p.Contains("видео"))
+            {
+                sb.AppendLine("По YouTube:");
+                sb.AppendLine("1. Нажми Auto-Pick — он проверит реальную загрузку видео в Chrome/Edge по всем 5 стратегиям.");
+                sb.AppendLine("2. Проверь System IPv6: сейчас «" + v6 + "» (должно быть Disabled).");
+                sb.AppendLine("3. Если включён WARP («" + w + "»), попробуй временно Disconnect — иногда маршруты WARP замедляют YouTube.");
+            }
+            else if (p.Contains("дискорд") || p.Contains("discord") || p.Contains("стикер") || p.Contains("голос"))
+            {
+                sb.AppendLine("По Discord:");
+                sb.AppendLine("1. Для голоса и стримов включи Cloudflare WARP (кнопка Connect, сначала должен работать Zapret).");
+                sb.AppendLine("2. После изменения настроек нажми Ctrl+R в окне Discord, чтобы сбросить старые соединения.");
+                sb.AppendLine("3. Текущий статус: Zapret = " + z + ", WARP = " + w + ".");
+            }
+            else if (p.Contains("тг") || p.Contains("телег") || p.Contains("tg"))
+            {
+                sb.AppendLine("По Telegram:");
+                sb.AppendLine("1. В строке Telegram WS Proxy нажми Start (сейчас: " + tg + ").");
+                sb.AppendLine("2. Нажми синюю кнопку «+ TG» — она сразу добавит прокси в Telegram Desktop.");
+            }
+            else
+            {
+                sb.AppendLine("Индивидуальная диагностика ПК и программы:");
+                sb.AppendLine("• Zapret: " + z + " (стратегия: " + s + ")");
+                sb.AppendLine("• WARP: " + w);
+                sb.AppendLine("• IPv6: " + v6);
+                sb.AppendLine("• TG WS Proxy: " + tg);
+                sb.AppendLine("• " + dns);
+                if (!string.IsNullOrEmpty(pcDiag)) sb.AppendLine(pcDiag);
+                sb.AppendLine("Совет: если что-то не грузит — нажми Auto-Pick для подбора лучшей стратегии под провайдера.");
+            }
+            return sb.ToString().Trim();
         }
 
         private void SetAutoOverlayMinimized(bool min)
