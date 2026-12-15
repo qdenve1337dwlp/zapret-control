@@ -1,9 +1,9 @@
-@echo off
+﻿@echo off
 chcp 65001 > nul
 :: 65001 - UTF-8
 :: ALT2: Fake BadSeq + Multisplit (for ISPs that strip TCP timestamps)
 
-cd /d "%~dp0"
+cd /d "%~dp0.."
 call service.bat status_zapret
 call service.bat check_updates
 call service.bat load_game_filter
@@ -11,10 +11,10 @@ call service.bat load_youtube_ws
 call service.bat load_user_lists
 echo:
 
-set "BIN=%~dp0bin\"
-set "LISTS=%~dp0lists\"
-set "LUA=%~dp0lua\"
-cd /d %BIN%
+set "BIN=%~dp0..\bin\"
+set "LISTS=%~dp0..\lists\"
+set "LUA=%~dp0..\lua\"
+cd /d "%BIN%"
 
 start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-l3=ipv4 --wf-raw-filter="(ip.SrcAddr < 172.16.0.2 or ip.SrcAddr > 172.16.0.2) and (ip.DstAddr < 172.16.0.2 or ip.DstAddr > 172.16.0.2) and (packet[12] < 26 or packet[12] > 26) and (packet[16] < 26 or packet[16] > 26) and outbound and (not tcp or tcp.PayloadLength > 0)" --wf-tcp-out=80,443,2053,2083,2087,2096,8443,%GameFilterTCP% --wf-udp-out=443,19294-19344,50000-50100,%GameFilterUDP% %YoutubeWSOptions% ^
 --blob=zero4:0x00000000 ^
