@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Continue'
+﻿$ErrorActionPreference = 'Stop'
 
 $adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notmatch 'Radmin|Loopback' }
 $eth = $adapters | Where-Object { $_.Name -eq 'Ethernet' } | Select-Object -First 1

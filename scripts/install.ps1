@@ -1,13 +1,9 @@
 ﻿param(
     [string]$Strategy = 'general.bat'
 )
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $srcRoot = if ((Split-Path -Leaf $here) -ieq 'scripts') { Split-Path -Parent $here } else { $here }
-
-if (-not (Test-Path (Join-Path $srcRoot 'bin\winws2.exe')) -and (Test-Path 'C:\zapret\bin\winws2.exe')) {
-    $srcRoot = 'C:\zapret'
-}
 
 if ($srcRoot -ne 'C:\zapret' -and ($srcRoot -match '[^\x00-\x7F]' -or $srcRoot -match '\s' -or $srcRoot -match '(?i)\\(Downloads|Temp|Desktop)\\')) {
     $root = 'C:\zapret'
@@ -15,26 +11,13 @@ if ($srcRoot -ne 'C:\zapret' -and ($srcRoot -match '[^\x00-\x7F]' -or $srcRoot -
     $root = $srcRoot
 }
 
-Write-Host "[1/3] Останавливаю старые службы/процессы (zapret, GoodbyeDPI)..." -ForegroundColor Cyan
-foreach ($svc in 'zapret','GoodbyeDPI','discordfix_zapret','zapret2','WinDivert','WinDivert14') {
-    sc.exe stop $svc >$null 2>&1
+$sourceExe = Join-Path $srcRoot 'bin\winws2.exe'
+$sourceStrategy = Join-Path $srcRoot "strategies\$Strategy"
+if (-not (Test-Path -LiteralPath $sourceStrategy)) { $sourceStrategy = Join-Path $srcRoot $Strategy }
+if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf) -or -not (Test-Path -LiteralPath $sourceStrategy -PathType Leaf)) {
+    Write-Host "ОШИБКА: Не найдены winws2.exe или стратегия $Strategy." -ForegroundColor Red
+    exit 1
 }
-Get-Process winws2,winws,goodbyedpi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 2
-
-foreach ($drv in 'WinDivert','WinDivert14') {
-    $wd = Get-Service $drv -ErrorAction SilentlyContinue
-    if ($wd -and $wd.Status -ne 'Stopped') {
-        sc.exe stop $drv >$null 2>&1
-        Start-Sleep -Seconds 2
-    }
-}
-foreach ($oldSvc in 'GoodbyeDPI','discordfix_zapret','zapret2') {
-    if (Get-Service $oldSvc -ErrorAction SilentlyContinue) {
-        sc.exe delete $oldSvc >$null 2>&1
-    }
-}
-
 if ($srcRoot -ne $root) {
     Write-Host "[2/3] Копирую файлы в $root ..." -ForegroundColor Cyan
     foreach ($dir in 'bin','lists','lua','utils','scripts','strategies') {
@@ -78,6 +61,18 @@ foreach ($raw in Get-Content -LiteralPath $batPath -Encoding UTF8) {
 $joined = (($argsList -join ' ') -replace '\s+', ' ') -replace '\s+--new$',''
 $binPathValue = '"{0}" {1}' -f $exePath, $joined
 
+if ($capture -eq 0) { Write-Host "ОШИБКА: команда winws2 не найдена в стратегии." -ForegroundColor Red; exit 1 }
+$validation = Start-Process -FilePath $exePath -ArgumentList "--dry-run --wf-dup-check=0 $joined" -WorkingDirectory (Join-Path $root 'bin') -NoNewWindow -Wait -PassThru
+if ($validation.ExitCode -ne 0) { Write-Host "ОШИБКА: стратегия не прошла проверку winws2." -ForegroundColor Red; exit 1 }
+
+Write-Host "[1/3] Останавливаю службу zapret..." -ForegroundColor Cyan
+$service = Get-Service zapret -ErrorAction SilentlyContinue
+if ($service -and $service.Status -ne 'Stopped') {
+    try { Stop-Service zapret -ErrorAction Stop; $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(15)) }
+    catch { Write-Host "Не удалось остановить zapret: $_" -ForegroundColor Red; exit 1 }
+}
+
+
 Write-Host "[3/3] Настраиваю и запускаю службу Windows zapret..." -ForegroundColor Cyan
 netsh interface tcp set global timestamps=enabled >$null 2>&1
 
@@ -115,4 +110,5 @@ if ($st -eq 'Running') {
     } else {
         Write-Host $errTxt -ForegroundColor Red
     }
+    exit 1
 }

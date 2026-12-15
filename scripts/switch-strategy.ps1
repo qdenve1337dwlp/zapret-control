@@ -37,6 +37,8 @@ function Get-StrategyDescription([string]$name) {
         '*ALT2*'      { return 'Fake BadSeq + Multisplit (если провайдер режет TCP Timestamps)' }
         '*ALT3*'      { return 'Fake TTL + Multidisorder (МТС / Мегафон / Билайн / мобильный)' }
         '*ALT4*'      { return 'Чистый Multisplit/Multidisorder без фейков (для строгих роутеров)' }
+        '*ALT5*'      { return 'Googlevideo: Fake BadSeq + Multidisorder' }
+        '*ALT6*'      { return 'QUIC Fake для доменов и IP, Googlevideo через TCP' }
         default       { return 'Пользовательская стратегия' }
     }
 }
@@ -76,7 +78,10 @@ function Test-YouTubeUI {
         }
 
         $jsMatch = [regex]::Match($html, '/s/(?:player|desktop)/[^"''\s<>\\]+\.js')
-        $jsUrl = if ($jsMatch.Success) { "https://www.youtube.com$($jsMatch.Value)" } else { 'https://www.youtube.com/s/desktop/f20cf4c8/cssbin/www-main-desktop-home-page-skeleton.css' }
+        if (-not $jsMatch.Success) {
+            return [PSCustomObject]@{ Ok = $false; Time = $totalTime; Detail = 'Адрес JS не найден в странице' }
+        }
+        $jsUrl = "https://www.youtube.com$($jsMatch.Value)"
         $m2 = Invoke-CurlMeta -Url $jsUrl -MaxTime 6 -Range '0-262143'
         $totalTime += $m2.Time
         if ($m2.Code -notmatch '^(200|206)$' -or $m2.Size -lt 20000) {
@@ -92,8 +97,7 @@ function Test-YouTubeUI {
 function Test-YouTubeRealVideo {
     $browser = Get-ChromiumPath
     if (-not $browser) {
-        $gv = Invoke-CurlMeta -Url 'https://rr1---sn-4g5e6nsz.googlevideo.com/generate_204' -MaxTime 5
-        return [PSCustomObject]@{ Ok = ($gv.Code -eq '204'); Time = $gv.Time; Detail = "GGC $($gv.Code)" }
+        return [PSCustomObject]@{ Ok = $false; Time = 0; Bytes = 0; Detail = 'Chrome или Edge не найден' }
     }
 
     $udir = Join-Path $env:TEMP ("zapret_bv_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -178,7 +182,7 @@ function Test-SpeedtestOpen {
             return [PSCustomObject]@{ Ok = $true; Time = $totalTime; Detail = "$([int](($m1.Size+$m2.Size)/1024))KB" }
         }
 
-        return [PSCustomObject]@{ Ok = $true; Time = $totalTime; Detail = "$([int]($m1.Size/1024))KB" }
+        return [PSCustomObject]@{ Ok = $false; Time = $totalTime; Detail = "Скрипт интерфейса Speedtest не найден" }
     } finally {
         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     }
@@ -195,11 +199,19 @@ function Invoke-AutoPick {
     $totalChecks = 4
     $results = @()
 
+    $original = Get-CimInstance Win32_Service -Filter "Name='zapret'" -ErrorAction SilentlyContinue
+    $originalPath = if ($original) { $original.PathName } else { $null }
+    $originalMode = if ($original) { $original.StartMode } else { $null }
+    $originalRunning = $original -and $original.State -eq 'Running'
+    $originalStrategy = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -ErrorAction SilentlyContinue).'zapret-discord-youtube'
+    $applied = $false
+    try {
     foreach ($f in $files) {
         Write-Host "-> Тестирую: $($f.Name)" -ForegroundColor Yellow
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'install.ps1') -Strategy $f.Name | Out-Null
+        $installExit = $LASTEXITCODE
         $st = (Get-Service zapret -ErrorAction SilentlyContinue).Status
-        if ($st -ne 'Running') {
+        if ($installExit -ne 0 -or $st -ne 'Running') {
             Write-Host "   [FAIL] Служба не запустилась" -ForegroundColor Red
             $results += [PSCustomObject]@{ File = $f.Name; Score = -1; VideoOk = 0; VideoKB = 0; CoreOk = 0; FastTime = 999.0 }
             continue
@@ -262,23 +274,43 @@ function Invoke-AutoPick {
         $results += [PSCustomObject]@{ File = $f.Name; Score = $score; VideoOk = $videoOk; VideoKB = $videoKB; CoreOk = $coreOk; FastTime = $fastTime }
     }
 
-    $best = $results | Sort-Object `
+    $best = $results | Where-Object { $_.Score -eq $totalChecks } | Sort-Object `
         -Property @{Expression='VideoOk';Descending=$true}, `
                   @{Expression='Score';Descending=$true}, `
                   @{Expression='CoreOk';Descending=$true}, `
                   @{Expression={ [int]($_.VideoKB / 256) };Descending=$true}, `
                   @{Expression='FastTime';Descending=$false} | Select-Object -First 1
 
+    if (-not $best) {
+        Write-Host "Ни одна стратегия не прошла все проверки. Восстанавливаю прежнюю настройку." -ForegroundColor Red
+        throw "Автоподбор не нашёл рабочую стратегию."
+    }
     Write-Host ""
     Write-Host "==============================================================" -ForegroundColor Green
     Write-Host ("ЛУЧШАЯ СТРАТЕГИЯ: {0} ({1}/{2}, отклик {3:N2}s)" -f $best.File, $best.Score, $totalChecks, $best.FastTime) -ForegroundColor Green
     Write-Host "Активирую её..." -ForegroundColor Cyan
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'install.ps1') -Strategy $best.File
+    if ($LASTEXITCODE -eq 0 -and (Get-Service zapret -ErrorAction SilentlyContinue).Status -eq 'Running') { $applied = $true }
+    else { throw 'Не удалось включить выбранную стратегию.' }
+    } finally {
+        if (-not $applied) {
+            Stop-Service zapret -ErrorAction SilentlyContinue
+            $currentService = Get-CimInstance Win32_Service -Filter "Name='zapret'" -ErrorAction SilentlyContinue
+            if ($originalPath -and $currentService) {
+                $restore = Invoke-CimMethod -InputObject $currentService -MethodName Change -Arguments @{PathName=$originalPath; StartMode=$originalMode}
+                if ($restore.ReturnValue -ne 0) { Write-Host "Ошибка восстановления службы: $($restore.ReturnValue)" -ForegroundColor Red }
+                if ($null -ne $originalStrategy) { Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -Value $originalStrategy }
+                else { Remove-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -ErrorAction SilentlyContinue }
+                if ($originalRunning) { Start-Service zapret -ErrorAction Continue }
+            } elseif (-not $originalPath -and $currentService) {
+                & sc.exe delete zapret | Out-Null
+            }
+        }
+    }
 }
 
 if ($Auto) {
-    Invoke-AutoPick
-    exit 0
+    try { Invoke-AutoPick; exit 0 } catch { Write-Host $_ -ForegroundColor Red; exit 1 }
 }
 
 $current = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -ErrorAction SilentlyContinue).'zapret-discord-youtube'
@@ -306,10 +338,9 @@ if ($choice -eq '0' -or [string]::IsNullOrWhiteSpace($choice)) {
     Write-Host "Отменено." -ForegroundColor Gray
     exit 0
 }
-if ($choice -match '^(?i)a|а$') {
+if ($choice -match '^(?i:a|а)$') {
     Write-Host ""
-    Invoke-AutoPick
-    exit 0
+    try { Invoke-AutoPick; exit 0 } catch { Write-Host $_ -ForegroundColor Red; exit 1 }
 }
 
 $idx = 0

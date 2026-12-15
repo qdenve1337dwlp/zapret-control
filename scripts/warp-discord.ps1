@@ -6,6 +6,7 @@ $instScript = Join-Path $here 'install.ps1'
 if (-not (Test-Path $instScript) -and (Test-Path 'C:\zaprett\scripts\install.ps1')) { $instScript = 'C:\zaprett\scripts\install.ps1' }
 Write-Host "[1/5] Настраиваю и запускаю zapret..." -ForegroundColor Cyan
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $instScript
+if ($LASTEXITCODE -ne 0) { Write-Host "Не удалось запустить zapret." -ForegroundColor Red; exit 1 }
 
 if (-not (Test-Path $w)) {
     $localMsi = Join-Path $here 'Cloudflare_WARP.msi'
@@ -73,9 +74,10 @@ if ($regOut -notmatch 'Account type:') {
 }
 
 Write-Host "[5/5] Настраиваю выборочный туннель только для 2 подсетей Discord..." -ForegroundColor Cyan
-& $w --accept-tos mode tunnel_only >$null 2>&1
-& $w --accept-tos tunnel host reset >$null 2>&1
-& $w --accept-tos tunnel ip reset >$null 2>&1
+foreach ($arguments in @(@('mode','tunnel_only'), @('tunnel','host','reset'), @('tunnel','ip','reset'))) {
+    & $w --accept-tos @arguments
+    if ($LASTEXITCODE -ne 0) { Write-Host "Ошибка настройки WARP. Маршруты могли измениться частично." -ForegroundColor Red; exit 1 }
+}
 
 $cidrs = @(
     '0.0.0.0/3','48.0.0.0/4','40.0.0.0/5','36.0.0.0/6','32.0.0.0/7',
@@ -94,22 +96,9 @@ $cidrs = @(
     '162.159.0.0/17','162.159.192.0/18','162.159.160.0/19','162.159.144.0/20',
     '::/1','8000::/1'
 )
-foreach ($c in $cidrs) { & $w --accept-tos tunnel ip add-range $c >$null 2>&1 }
-
-Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters' -Name 'DisabledComponents' -Type DWord -Value 0xFF -ErrorAction SilentlyContinue
-Get-NetAdapterBinding -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue | ForEach-Object { Disable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue }
-$realV6 = & curl.exe -s -6 -m 2 https://ipv6.icanhazip.com 2>$null
-if (-not $realV6) {
-    $v6Block = @(
-        '2000::/16','2001:1::/48','2001:2::/47','2001:4::/46','2001:8::/45',
-        '2001:10::/44','2001:20::/43','2001:40::/42','2001:80::/41','2001:100::/40',
-        '2001:200::/39','2001:400::/38','2001:800::/37','2001:1000::/36','2001:2000::/35',
-        '2001:4000::/34','2001:8000::/33','2002::/15','2004::/14','2008::/13',
-        '2010::/12','2020::/11','2040::/10','2080::/9','2100::/8','2200::/7',
-        '2400::/6','2800::/5','3000::/4'
-    )
-    Remove-NetFirewallRule -Name 'Block-Broken-IPv6' -ErrorAction SilentlyContinue 2>$null
-    New-NetFirewallRule -Name 'Block-Broken-IPv6' -DisplayName 'Block Broken Global IPv6 (ISP is IPv4-only)' -Direction Outbound -Action Block -RemoteAddress $v6Block -Profile Any | Out-Null
+foreach ($c in $cidrs) {
+    & $w --accept-tos tunnel ip add-range $c
+    if ($LASTEXITCODE -ne 0) { Write-Host "Не удалось добавить исключение $c. Маршруты изменены частично." -ForegroundColor Red; exit 1 }
 }
 
 & $w --accept-tos connect >$null 2>&1
@@ -121,13 +110,13 @@ for ($i = 0; $i -lt 15; $i++) {
 }
 
 if ($connected) {
-    Disable-NetAdapterBinding -Name 'CloudflareWARP' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue
     Clear-DnsClientCache -ErrorAction SilentlyContinue
     Write-Host ""
     Write-Host "ГОТОВО! Туннель подключён (Connected)!" -ForegroundColor Green
-    Write-Host "Звонки, стрим экрана и картинки в Discord работают, а Steam, Radmin VPN, игры и сайты идут напрямую." -ForegroundColor Green
+    Write-Host "Проверь голос Discord и доступ к нужным сайтам." -ForegroundColor Green
     Write-Host "Полностью перезапусти Discord (через трей -> Quit Discord)." -ForegroundColor Yellow
 } else {
     Write-Host "Статус WARP:" -ForegroundColor Yellow
     & $w --accept-tos status
+    exit 1
 }
