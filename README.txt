@@ -8,9 +8,7 @@
 1. Запусти «1-INSTALL-ZAPRET.bat»
    Установит службу zapret с автозапуском Windows (YouTube, Discord, сайты).
 2. Запусти «2-DISCORD-VOICE-FIX.bat» (если нужен голос/стрим в Discord, Telegram и Spotify)
-   Поставит встроенный Cloudflare WARP в выборочном режиме (TunnelOnly) ТОЛЬКО для
-   подсетей Discord, Telegram и Spotify. Игры (CS2, Fortnite), Steam и сайты идут
-   напрямую без роста пинга.
+   Поставит встроенный Cloudflare WARP в выборочном режиме (TunnelOnly) для набора адресов Discord, Telegram и Spotify. Маршруты и задержка зависят от сети.
 3. Открой «ZapretPanel.exe»
    Красивая панель управления в трее (интерфейс на английском, при наведении
    курсора на любой элемент есть русская подсказка):
@@ -25,7 +23,7 @@
 - 4-SWITCH-STRATEGY.bat    — переключить стратегию вручную
 - 5-AUTO-PICK-STRATEGY.bat — автоподбор лучшей стратегии
 - 6-AI-DNS.bat             — переключить AI DNS
-- 3-UNINSTALL.bat          — удалить службу zapret и сбросить настройки
+- 3-UNINSTALL.bat          — удалить службу zapret и сбросить маршруты WARP
 
 Совет для браузера (Chrome / Edge):
 Включи «Безопасный DNS» в настройках браузера и укажи:
@@ -43,12 +41,11 @@ Quick Start:
    Installs and starts the zapret Windows service with autostart.
 2. Run "2-DISCORD-VOICE-FIX.bat" (for Discord Voice/RTC, Telegram & Spotify)
    Silently installs the bundled Cloudflare WARP in TunnelOnly split-tunnel mode
-   for Discord, Telegram, and Spotify subnets only. Games (CS2, Fortnite), Steam,
-   and regular websites stay on direct Ethernet with zero added ping.
+   for selected Discord, Telegram, and Spotify address ranges. Results depend on the network.
 3. Launch "ZapretPanel.exe"
    Lightweight control panel (minimizes to system tray):
    - Services & Network: toggle Zapret, WARP, and disable system IPv6.
-   - Bypass Strategy: switch between 5 strategies (strategies\general*.bat) or
+   - Bypass Strategy: switch between 7 strategies (strategies\general*.bat) or
      run Auto-Pick (tests YouTube UI, real video playback, Speedtest, Discord).
    - AI DNS Relay: switch or Auto-Pick AI DNS (Comss.one / Malw.link / Google)
      for geo-restricted AI services.
