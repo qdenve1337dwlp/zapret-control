@@ -56,8 +56,9 @@ function Invoke-CurlMeta {
     $curlArgs += $Url
 
     $raw = & curl.exe @curlArgs 2>$null
+    $completed = $LASTEXITCODE -eq 0
     $parts = (($raw | Out-String).Trim() -split '\s+')
-    $code = if ($parts.Count -ge 1) { $parts[0] } else { '000' }
+    $code = if ($completed -and $parts.Count -ge 1) { $parts[0] } else { '000' }
     $size = if ($parts.Count -ge 2) { [int64]$parts[1] } else { 0 }
     $time = if ($parts.Count -ge 3) { [double]($parts[2] -replace ',', '.') } else { [double]$MaxTime }
     return [PSCustomObject]@{ Code = $code; Size = $size; Time = $time }
@@ -193,15 +194,15 @@ function Invoke-AutoPick {
     Write-Host "   АВТОПОДБОР СТРАТЕГИИ (YOUTUBE UI + ВИДЕО В БРАУЗЕРЕ + SPEEDTEST)" -ForegroundColor Cyan
     Write-Host "==============================================================" -ForegroundColor Cyan
     Write-Host "Проверяю загрузку интерфейса YouTube, реальный видеопоток в Chrome/Edge," -ForegroundColor Gray
-    Write-Host "открытие сайта Speedtest.net (+ CDN) и Discord (~1 мин)..." -ForegroundColor Gray
+    Write-Host "открытие сайта Speedtest.net (+ CDN) и Discord, сайт Roblox и сервер настроек клиента для каждой стратегии..." -ForegroundColor Gray
     Write-Host ""
 
-    $totalChecks = 4
+    $totalChecks = 5
     $results = @()
 
     $original = Get-CimInstance Win32_Service -Filter "Name='zapret'" -ErrorAction SilentlyContinue
     $originalPath = if ($original) { $original.PathName } else { $null }
-    $originalMode = if ($original) { $original.StartMode } else { $null }
+    $originalMode = if ($original -and $original.StartMode -eq 'Auto') { 'Automatic' } elseif ($original) { $original.StartMode } else { $null }
     $originalRunning = $original -and $original.State -eq 'Running'
     $originalStrategy = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -ErrorAction SilentlyContinue).'zapret-discord-youtube'
     $applied = $false
@@ -269,12 +270,28 @@ function Invoke-AutoPick {
             $parts += 'Discord:FAIL'
         }
 
+        $rbSite = Invoke-CurlMeta -Url 'https://www.roblox.com/' -MaxTime 6
+        $rbClient = Invoke-CurlMeta -Url 'https://clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer' -MaxTime 6
+        $fastTime += $rbSite.Time + $rbClient.Time
+        if ($rbSite.Code -eq '200' -and $rbSite.Size -gt 0 -and $rbClient.Code -eq '200' -and $rbClient.Size -gt 0) {
+            $score++
+            $parts += 'Roblox:OK'
+        } else {
+            $parts += "Roblox:FAIL(сайт $($rbSite.Code), клиент $($rbClient.Code))"
+        }
+
         $color = if ($score -eq $totalChecks) { 'Green' } elseif ($videoOk -eq 1) { 'Yellow' } else { 'Red' }
-        Write-Host ("   Итог: {0}/{1} (UI+ST: {2:N2}s) | {3}" -f $score, $totalChecks, $fastTime, ($parts -join ' | ')) -ForegroundColor $color
-        $results += [PSCustomObject]@{ File = $f.Name; Score = $score; VideoOk = $videoOk; VideoKB = $videoKB; CoreOk = $coreOk; FastTime = $fastTime }
+        Write-Host ("   Итог: {0}/{1} (сайты: {2:N2}s) | {3}" -f $score, $totalChecks, $fastTime, ($parts -join ' | ')) -ForegroundColor $color
+        $results += [PSCustomObject]@{ File = $f.Name; SpeedtestOk = $stUi.Ok; Score = $score; VideoOk = $videoOk; VideoKB = $videoKB; CoreOk = $coreOk; FastTime = $fastTime }
     }
 
-    $best = $results | Where-Object { $_.Score -eq $totalChecks } | Sort-Object `
+    # Speedtest can time out independently of video, YouTube UI and Discord.
+    $eligible = @($results | Where-Object { $_.Score -eq $totalChecks })
+    if (-not $eligible) {
+        $eligible = @($results | Where-Object { $_.Score -eq ($totalChecks - 1) -and $_.VideoOk -and -not $_.SpeedtestOk })
+        if ($eligible) { Write-Host "Среди стратегий с рабочими YouTube, Discord и Roblox ни одна не прошла тест Speedtest. Выбираю по видеопотоку и времени загрузки." -ForegroundColor Yellow }
+    }
+    $best = $eligible | Sort-Object `
         -Property @{Expression='VideoOk';Descending=$true}, `
                   @{Expression='Score';Descending=$true}, `
                   @{Expression='CoreOk';Descending=$true}, `
@@ -282,7 +299,7 @@ function Invoke-AutoPick {
                   @{Expression='FastTime';Descending=$false} | Select-Object -First 1
 
     if (-not $best) {
-        Write-Host "Ни одна стратегия не прошла все проверки. Восстанавливаю прежнюю настройку." -ForegroundColor Red
+        Write-Host "Не найдена стратегия, прошедшая обязательные проверки. Восстанавливаю прежнюю настройку." -ForegroundColor Red
         throw "Автоподбор не нашёл рабочую стратегию."
     }
     Write-Host ""
@@ -301,7 +318,7 @@ function Invoke-AutoPick {
                 if ($restore.ReturnValue -ne 0) { Write-Host "Ошибка восстановления службы: $($restore.ReturnValue)" -ForegroundColor Red }
                 if ($null -ne $originalStrategy) { Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -Value $originalStrategy }
                 else { Remove-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -ErrorAction SilentlyContinue }
-                if ($originalRunning) { Start-Service zapret -ErrorAction Continue }
+                if ($originalRunning -and $restore.ReturnValue -eq 0) { Start-Service zapret -ErrorAction Continue }
             } elseif (-not $originalPath -and $currentService) {
                 & sc.exe delete zapret | Out-Null
             }

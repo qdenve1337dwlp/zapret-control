@@ -44,6 +44,23 @@ if (-not (Test-Path $exePath) -or -not (Test-Path $batPath)) {
 $stratName = [System.IO.Path]::GetFileNameWithoutExtension($Strategy)
 Write-Host "Выбранная стратегия: $stratName" -ForegroundColor Yellow
 
+# Read the same validated settings used by the interactive launcher.
+$settings = @{ YoutubeWSOptions = ''; YoutubeWSProfile = '' }
+Push-Location -LiteralPath $root
+try {
+    $values = & cmd.exe /d /c 'call service.bat load_game_filter & call service.bat load_youtube_ws & set GameFilter & set YoutubeWS'
+    foreach ($entry in $values) {
+        if ($entry -match '^(GameFilter(?:TCP|UDP)?|YoutubeWSOptions|YoutubeWSProfile)=(.*)$') {
+            $settings[$Matches[1]] = $Matches[2]
+        }
+    }
+} finally {
+    Pop-Location
+}
+foreach ($key in 'GameFilter','GameFilterTCP','GameFilterUDP') {
+    if (-not $settings.ContainsKey($key)) { throw "Не удалось прочитать настройку $key из service.bat." }
+}
+
 $argsList = @('--chdir')
 $capture = 0
 foreach ($raw in Get-Content -LiteralPath $batPath -Encoding UTF8) {
@@ -53,8 +70,9 @@ foreach ($raw in Get-Content -LiteralPath $batPath -Encoding UTF8) {
     if ($capture -eq 1) {
         if ($line.EndsWith('^')) { $line = $line.Substring(0, $line.Length - 1).Trim() } else { $capture = 2 }
         $line = $line.Replace('%BIN%', '.\').Replace('%LISTS%', '..\lists\').Replace('%LUA%', '..\lua\')
-        $line = $line.Replace('%GameFilterTCP%', '12').Replace('%GameFilterUDP%', '12').Replace('%GameFilter%', '12')
-        $line = $line.Replace('%YoutubeWSOptions%', '').Replace('%YoutubeWSProfile%', '')
+        foreach ($key in $settings.Keys) {
+            $line = $line.Replace("%$key%", $settings[$key])
+        }
         if ($line -ne '') { $argsList += $line }
     }
 }
@@ -78,18 +96,18 @@ netsh interface tcp set global timestamps=enabled >$null 2>&1
 
 if (Get-Service zapret -ErrorAction SilentlyContinue) {
     $cimSvc = Get-CimInstance Win32_Service -Filter "Name='zapret'" -ErrorAction SilentlyContinue
-    $changed = $false
-    if ($cimSvc) {
-        $res = Invoke-CimMethod -InputObject $cimSvc -MethodName Change -Arguments @{ PathName = $binPathValue; StartMode = 'Automatic' } -ErrorAction SilentlyContinue
-        if ($res -and $res.ReturnValue -eq 0) { $changed = $true }
+    if (-not $cimSvc) {
+        Write-Host "ОШИБКА: Не удалось прочитать параметры существующей службы zapret." -ForegroundColor Red
+        exit 1
     }
-    if (-not $changed) {
-        sc.exe delete zapret >$null 2>&1
-        Start-Sleep -Seconds 1
-        New-Service -Name 'zapret' -DisplayName 'zapret' -Description 'Zapret DPI bypass software' -StartupType Automatic -BinaryPathName $binPathValue | Out-Null
+    $res = Invoke-CimMethod -InputObject $cimSvc -MethodName Change -Arguments @{ PathName = $binPathValue; StartMode = 'Automatic' } -ErrorAction SilentlyContinue
+    if (-not $res -or $res.ReturnValue -ne 0) {
+        $code = if ($res) { $res.ReturnValue } else { 'unknown' }
+        Write-Host "ОШИБКА: Не удалось обновить службу zapret (код Change: $code). Существующая служба сохранена." -ForegroundColor Red
+        exit 1
     }
 } else {
-    New-Service -Name 'zapret' -DisplayName 'zapret' -Description 'Zapret DPI bypass software' -StartupType Automatic -BinaryPathName $binPathValue | Out-Null
+    New-Service -Name 'zapret' -DisplayName 'zapret' -Description 'Zapret DPI bypass software' -StartupType Automatic -BinaryPathName $binPathValue -ErrorAction Stop | Out-Null
 }
 Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -Value $stratName -ErrorAction SilentlyContinue
 
